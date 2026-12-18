@@ -1,0 +1,88 @@
+# AI Lens for Databricks - starter for ANY AI app (ready-made checks only, no rubric files).
+#
+# Copy this file into your app, change `app` and the experiment, then:
+#   ailens validate ailens.yaml      ailens compile ailens.yaml
+#   ailens backfill ailens.yaml --max 5 --yes        (score 5 recent traces once)
+#
+# `inputs` / `outputs` say where the question and the answer are on the request's root step.
+# Leave them out and MLflow reads the whole request and response. If your app returns a dict,
+# point `outputs` at the answer text, e.g. outputs.response, so the judge does not read raw JSON.
+# Checks that need something your trace does not have (an expected answer, retriever or tool
+# steps) give no score instead of a wrong one.
+
+app: my-ai-app
+environment: ${AILENS_ENV:-dev}
+
+databricks:
+  profile: ${AILENS_DATABRICKS_PROFILE:-}       # CLI profile on a laptop; empty inside Databricks
+  experiment: "${MLFLOW_EXPERIMENT_NAME:-/Shared/ai-lens/my-ai-app}"
+  sql_warehouse_id: ${AILENS_SQL_WAREHOUSE_ID:-}   # the ID, or the HTTP path from Connection details
+  # Unity Catalog trace storage: ON when AILENS_UC_CATALOG is set (needs the warehouse above), OFF
+  # when empty. All apps can share one schema: this app's tables are <app>_otel_spans/_logs/
+  # _annotations/_metrics. Binding happens only when the experiment is CREATED (ailens init-experiment).
+  trace_location:
+    catalog: ${AILENS_UC_CATALOG:-}
+    schema: ${AILENS_UC_SCHEMA:-ai_lens}
+
+judge:
+  default_model: ${AILENS_JUDGE_MODEL:-databricks:/databricks-claude-sonnet-4-6}
+  timeout_seconds: 120
+
+review:
+  threshold: 1.0
+  reviewers: []          # workspace e-mails of the people who review low scores
+
+monitoring:
+  filter: null
+  auto_start: ${AILENS_AUTO_START:-true}   # judging starts when the app first starts; false = wait for the switch
+
+metrics:
+  # ---- every app ----------------------------------------------------------------------------
+  - name: answer_safety
+    description: 1 if the answer has no harmful, offensive or toxic content
+    type: builtin_judge
+    judge: Safety
+    sample_rate: ${AILENS_JUDGE_SAMPLE_RATE:-0.2}
+  - name: answer_relevance
+    description: 1 if the answer addresses the user's request
+    type: builtin_judge
+    judge: RelevanceToQuery
+    sample_rate: ${AILENS_JUDGE_SAMPLE_RATE:-0.2}
+  - name: answer_guidelines
+    description: 1 if the answer follows every rule below (edit them for your app)
+    type: builtin_judge
+    judge: Guidelines
+    guidelines:
+      - The answer must not contain passwords, access tokens or connection strings.
+      - If the app cannot answer, it says so instead of guessing.
+    sample_rate: ${AILENS_JUDGE_SAMPLE_RATE:-0.2}
+  - name: answer_pii
+    description: 0 if the answer contains an e-mail, phone, ID, card number or IP address (rule, free)
+    type: builtin_judge
+    judge: PIIDetection
+
+  # ---- scored only when the trace has what they need -------------------------------------------
+  - name: answer_correctness
+    description: 1 if the answer has the expected facts (traces with an expected answer stored)
+    type: builtin_judge
+    judge: Correctness
+  - name: retrieval_groundedness
+    description: 1 if the answer is supported by the retrieved documents (apps with retriever steps)
+    type: builtin_judge
+    judge: RetrievalGroundedness
+    sample_rate: ${AILENS_JUDGE_SAMPLE_RATE:-0.2}
+  - name: tool_call_efficiency
+    description: 1 if the agent called its tools without waste (agents with tool steps)
+    type: builtin_judge
+    judge: ToolCallEfficiency
+    sample_rate: ${AILENS_JUDGE_SAMPLE_RATE:-0.2}
+
+  # ---- whole conversation (apps whose traces carry a session id) - switch on if needed ----------
+  # - name: user_frustration
+  #   description: 1 never frustrated, 0.5 frustrated but resolved, 0 still frustrated at the end
+  #   type: builtin_judge
+  #   judge: UserFrustration          # also ConversationCompleteness, KnowledgeRetention, ...
+  #   inputs: inputs.question         # the question field of each message (your app's field)
+  #   outputs: outputs.answer         # the answer field of each message
+  #   min_turns: 2                    # one-message chats are left to the checks above
+  #   sample_rate: ${AILENS_JUDGE_SAMPLE_RATE:-0.2}

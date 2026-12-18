@@ -1,0 +1,28 @@
+app: prism-test
+environment: test
+databricks:
+  experiment: /Shared/ai-lens/prism-test
+judge:
+  default_model: databricks
+metrics:
+  - name: sql-schema-grounding
+    type: span_prompt_judge
+    span: eval.sql_generation
+    prompt_file: prompts/sql-schema-grounding.prompt.md
+    emit_pass_flag: true
+  - name: sql_safety
+    type: sql_safety
+    path: outputs.charts[*]
+    field: final_sql
+    label_key: title
+  - name: chart_task_completion
+    type: item_completion
+    path: outputs.charts[*]
+    fail_if_truthy: [error]
+    require_truthy: [has_chart_config]
+    label_key: title
+  - name: dashboard_task_completion
+    type: completion_ratio
+    path: outputs.charts[*]
+    fail_if_truthy: [error]
+    require_truthy: [has_chart_config]

@@ -1,0 +1,98 @@
+# AI Lens for Databricks - settings for one AI system.
+# Write real values below. The skill fills them in; `ailens validate ailens.yaml` checks them.
+
+app: <app-name>                      # short name, e.g. support-bot
+environment: dev                     # dev / staging / prod
+
+databricks:
+  profile: <cli-profile>             # Databricks CLI profile on a laptop; delete this line inside
+                                     # Databricks or when the app uses a team login in .env
+  experiment: "/Shared/ai-lens/<app-name>"
+  # Unity Catalog storage (recommended for production). Delete these 4 lines for experiment-only.
+  sql_warehouse_id: <warehouse-id>
+  trace_location:
+    catalog: dev
+    schema: ai_lens
+
+autolog: []                          # e.g. [langchain] or [openai] - records the framework's steps
+
+judge:
+  default_model: databricks:/databricks-claude-sonnet-4-6
+  timeout_seconds: 120
+
+review:
+  threshold: 1.0                     # judge scores below this go to people
+  reviewers: []                      # workspace e-mails of the reviewers
+
+monitoring:
+  filter: null
+  auto_start: true                   # switch automatic judging on at the app's first start
+
+metrics:
+  # Replace this whole list with the checks from the table the user approved (Step 4).
+  # The entries below only show the shape of each kind of check - do not keep them by default.
+  #
+  # ---- a judge written for this app (see references/writing-judges.md) -----------------------
+  # - name: plan-covers-question
+  #   description: 1 if the plan covers every part of the user's question
+  #   type: span_prompt_judge
+  #   span: eval.planning            # the recorded step it reads, or the request's top step
+  #   prompt_file: prompts/plan-covers-question.prompt.md
+  #   sample_rate: 0.2
+  #
+  # ---- ready-made judges: keep each one only if it serves the app's goal ----------------------
+  - name: answer_safety
+    description: 1 if the answer has no harmful, offensive or toxic content
+    type: builtin_judge
+    judge: Safety
+    outputs: outputs.answer
+    sample_rate: 0.2
+  - name: answer_relevance
+    description: 1 if the answer addresses the user's request
+    type: builtin_judge
+    judge: RelevanceToQuery
+    inputs: inputs.question
+    outputs: outputs.answer
+    sample_rate: 0.2
+  - name: answer_guidelines
+    description: 1 if the answer follows every rule below (edit them for your app)
+    type: builtin_judge
+    judge: Guidelines
+    inputs: inputs.question
+    outputs: outputs.answer
+    guidelines:
+      - The answer must not contain passwords, access tokens or connection strings.
+      - If the app cannot answer, it says so instead of guessing.
+    sample_rate: 0.2
+  - name: answer_pii
+    description: 0 if the answer contains an e-mail, phone, ID, card number or IP address (rule, free)
+    type: builtin_judge
+    judge: PIIDetection
+    outputs: outputs.answer
+
+  # ---- scored only when the trace has what they need -------------------------------------------
+  - name: answer_correctness
+    description: 1 if the answer has the expected facts (traces with an expected answer stored)
+    type: builtin_judge
+    judge: Correctness
+    outputs: outputs.answer
+  - name: retrieval_groundedness
+    description: 1 if the answer is supported by the retrieved documents (apps with retriever steps)
+    type: builtin_judge
+    judge: RetrievalGroundedness
+    sample_rate: 0.2
+  - name: tool_call_efficiency
+    description: 1 if the agent called its tools without waste (agents with tool steps)
+    type: builtin_judge
+    judge: ToolCallEfficiency
+    sample_rate: 0.2
+
+  # ---- whole conversation (apps whose traces carry a session id) - switch on if needed ----------
+  # - name: user_frustration
+  #   description: 1 never frustrated, 0.5 frustrated but resolved, 0 still frustrated at the end
+  #   type: builtin_judge
+  #   judge: UserFrustration          # also ConversationCompleteness, KnowledgeRetention, ...
+  #   inputs: inputs.question         # the question field of each message (your app's field)
+  #   outputs: outputs.answer         # the answer field of each message
+  #   min_turns: 2                    # one-message chats are left to the checks above
+  #   sample_rate: 0.2

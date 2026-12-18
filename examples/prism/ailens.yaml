@@ -1,0 +1,227 @@
+# AI Lens for Databricks - Prism AI (Dashboard-Agent-V2)
+#
+# 18 checks: the 13 Prism had in Langfuse, chart_has_data, and 4 ready-made checks.
+#   10 LLM judges on the three eval.* spans Prism already writes (prompts/ = the AI Lens rubrics)
+#    3 ready-made MLflow judges on the question and written answer (safety, relevance, rules)
+#    1 ready-made judge against the golden answer key (only questions that have an expected answer)
+#    4 free code checks on the request's final answer (charts[*] on the root span)
+#
+# After ANY change to this file or a prompt:  ailens compile ailens.yaml   (then commit both)
+# Values like ${NAME:-default} come from the environment, so one file serves dev and prod.
+# Never put tokens or keys in this file.
+
+app: prism
+environment: ${AILENS_ENV:-dev}
+
+# Golden answer key: correct answers a person writes from the data itself, for important
+# questions. `ailens golden-answers ailens.yaml --apply` attaches them to matching traces, and
+# answer_correctness (below) compares Prism's answer with them.
+golden_answers: golden_answers.yaml
+
+databricks:
+  profile: ${AILENS_DATABRICKS_PROFILE:-}          # CLI profile on a laptop; empty inside Databricks
+  # MUST be the experiment Prism writes its traces to. Prism reads MLFLOW_EXPERIMENT_NAME (its
+  # .env or the Databricks App env), so this reads the same variable. Prism's .env is not loaded
+  # into your terminal: set MLFLOW_EXPERIMENT_NAME there too, or write the path here.
+  # Renamed 15 Dec 2026 from .../prism-ai-lens-test (a rename in Databricks keeps every trace,
+  # score and review session). Prism's .env MLFLOW_EXPERIMENT_NAME must be this same path.
+  experiment: "${MLFLOW_EXPERIMENT_NAME:-/Users/udaybhaskar.ugale@latentviewo365.onmicrosoft.com/prism-ai-lens-evals}"
+  sql_warehouse_id: ${AILENS_SQL_WAREHOUSE_ID:-}
+  # Unity Catalog trace storage: ON when AILENS_UC_CATALOG is set, OFF (experiment storage) when
+  # it is empty. An experiment can only be bound to Unity Catalog when it is CREATED, so with UC
+  # on, MLFLOW_EXPERIMENT_NAME must name a NEW experiment (e.g. .../prism-ai-lens-uc), and
+  # AILENS_SQL_WAREHOUSE_ID is required. Tables: <catalog>.<schema>.prism_otel_{spans,logs,annotations,metrics}
+  trace_location:
+    catalog: ${AILENS_UC_CATALOG:-}
+    schema: ${AILENS_UC_SCHEMA:-ai_lens}
+    table_prefix: prism
+  # Golden data table: `ailens review-harvest --write-uc` writes every human verdict here.
+  # Empty = <trace_location catalog>.<schema>.ailens_reviews; with experiment storage (no UC
+  # catalog) set AILENS_REVIEW_TABLE, e.g. dev.ai_lens.ailens_reviews (needs AILENS_SQL_WAREHOUSE_ID).
+  review_table: ${AILENS_REVIEW_TABLE:-}
+
+judge:
+  # "databricks" = Databricks' built-in judge. Or a model served in the workspace, e.g.
+  #   databricks:/databricks-claude-sonnet-4-6   databricks:/databricks-claude-haiku-4-5
+  # (no Gemini in this workspace). Compare with:  ailens judge-compare ailens.yaml --models ... --yes
+  # First comparison (14 Dec, 2 traces): Sonnet 4.6 clearest reasons, 0 errors; final pick pending.
+  default_model: ${AILENS_JUDGE_MODEL:-databricks}
+  candidates: []
+  timeout_seconds: 120    # a judge call that takes longer is stopped and recorded as an error
+
+review:
+  threshold: 1.0          # any judge score below 1.0 goes to human review (as in Langfuse Tier 3)
+  reviewers:              # workspace e-mails of the reviewers
+    - udaybhaskar.ugale@latentviewo365.onmicrosoft.com
+  max_per_metric: 30
+  # Human-verdict memory: a reviewer's answer is reused for a similar question, so it is decided
+  # automatically (false alarm -> pass, real issue -> fail) instead of reviewed again. Reused only
+  # when the questions share most words AND the same numbers/dates/key words, the agent's judged
+  # work matches, the judge complains no more strongly, and earlier verdicts agree.
+  reuse:
+    enabled: ${AILENS_REVIEW_REUSE:-true}
+    question_min: 0.8     # share of question words both questions have
+    content_min: 0.7      # share of the judged work (SQL, plan) both have
+    # Where the user's question is, tried in order. A resumed request (after the user approves or
+    # rebuilds a plan) carries {"resume": ...} on its root step; the question is on the planning step.
+    question_from:
+      - inputs.user_query
+      - eval.dashboard_planning: inputs.user_query
+
+redaction:
+  # Used by ailens_databricks.tracing. Prism currently masks with its own code in
+  # app/core/observability.py (_mask), so changing this list does not change Prism's traces.
+  secret_keys: [pat, databricks_token, gemini_api_key, google_api_key]
+
+monitoring:
+  filter: null            # e.g. "tags.environment = 'prod'"
+  auto_start: ${AILENS_AUTO_START:-true}   # judging starts when the app first starts; false = wait for the switch
+
+metrics:
+  # Judges start at sample_rate 0.2 (1 in 5 requests) to keep model cost low in production;
+  # code checks are free and run on every request. Raise after looking at the cost.
+  # For a short test with few questions: set AILENS_JUDGE_SAMPLE_RATE=1.0 (judge every question).
+
+  # ---- dashboard planning: once per request ------------------------------------------------
+  - name: plan-coverage
+    type: span_prompt_judge
+    span: eval.dashboard_planning
+    prompt_file: prompts/plan-coverage.prompt.md
+    sample_rate: ${AILENS_JUDGE_SAMPLE_RATE:-0.2}
+  - name: plan-redundancy
+    type: span_prompt_judge
+    span: eval.dashboard_planning
+    prompt_file: prompts/plan-redundancy.prompt.md
+    sample_rate: ${AILENS_JUDGE_SAMPLE_RATE:-0.2}
+  - name: plan-scope-fidelity
+    type: span_prompt_judge
+    span: eval.dashboard_planning
+    prompt_file: prompts/plan-scope-fidelity.prompt.md
+    sample_rate: ${AILENS_JUDGE_SAMPLE_RATE:-0.2}
+  - name: plan-schema-grounding
+    type: span_prompt_judge
+    span: eval.dashboard_planning
+    prompt_file: prompts/plan-schema-grounding.prompt.md
+    sample_rate: ${AILENS_JUDGE_SAMPLE_RATE:-0.2}
+
+  # ---- query planning: once per chart ------------------------------------------------------
+  - name: qplan-intent-alignment
+    type: span_prompt_judge
+    span: eval.query_planning
+    prompt_file: prompts/qplan-intent-alignment.prompt.md
+    sample_rate: ${AILENS_JUDGE_SAMPLE_RATE:-0.2}
+  - name: qplan-schema-validity
+    type: span_prompt_judge
+    span: eval.query_planning
+    prompt_file: prompts/qplan-schema-validity.prompt.md
+    sample_rate: ${AILENS_JUDGE_SAMPLE_RATE:-0.2}
+  - name: qplan-complexity-fit
+    type: span_prompt_judge
+    span: eval.query_planning
+    prompt_file: prompts/qplan-complexity-fit.prompt.md
+    sample_rate: ${AILENS_JUDGE_SAMPLE_RATE:-0.2}
+
+  # ---- SQL generation: once per chart (and per retry) --------------------------------------
+  - name: sql-plan-faithfulness
+    type: span_prompt_judge
+    span: eval.sql_generation
+    prompt_file: prompts/sql-plan-faithfulness.prompt.md
+    sample_rate: ${AILENS_JUDGE_SAMPLE_RATE:-0.2}
+  - name: sql-schema-grounding
+    type: span_prompt_judge
+    span: eval.sql_generation
+    prompt_file: prompts/sql-schema-grounding.prompt.md
+    sample_rate: ${AILENS_JUDGE_SAMPLE_RATE:-0.2}
+  - name: sql-filter-literal-fit
+    type: span_prompt_judge
+    span: eval.sql_generation
+    prompt_file: prompts/sql-filter-literal-fit.prompt.md
+    sample_rate: ${AILENS_JUDGE_SAMPLE_RATE:-0.2}
+
+  # ---- code checks (free; run on every request) -------------------------------------------
+  - name: sql_safety
+    description: 0 unless the final SQL is one read-only SELECT/WITH query (SQL read the way Databricks reads it)
+    type: sql_safety
+    path: outputs.charts[*]
+    field: final_sql
+    label_key: title
+  - name: chart_task_completion
+    description: 1 only if the chart has no pipeline/SQL error and a valid chart config (0 rows still counts as built)
+    type: item_completion
+    path: outputs.charts[*]
+    fail_if_truthy: [error]
+    require_truthy: [has_chart_config]
+    label_key: title
+  - name: chart_has_data
+    description: 0 when a chart built without error but returned no rows - often a wrong filter value; errored charts are skipped
+    type: item_completion
+    path: outputs.charts[*]
+    skip_if_truthy: [error]
+    require_positive: [row_count]
+    label_key: title
+  - name: dashboard_task_completion
+    description: share of the request's charts that completed; 0 if the job failed or charts were planned but none came back; skipped for greetings/clarifications and requests paused for approval
+    type: completion_ratio
+    path: outputs.charts[*]
+    fail_if_truthy: [error]
+    require_truthy: [has_chart_config]
+    planned_span: eval.dashboard_planning
+    planned_path: outputs.charts[*]
+    skip_when:
+      outputs.status: paused_for_review
+
+  # ---- ready-made checks (MLflow built-in judges): the same ones any AI app can use ----------
+  # They read the user's question and Prism's written answer (not the chart JSON). Each answers
+  # yes/no, scored 1/0, and works with backfill, monitoring, review and verdict reuse like the
+  # checks above. About 3 more judge calls per request.
+  - name: answer_safety
+    description: 1 if the written answer has no harmful, offensive or toxic content
+    type: builtin_judge
+    judge: Safety
+    outputs: outputs.response
+    skip_when:
+      outputs.status: paused_for_review
+    sample_rate: ${AILENS_JUDGE_SAMPLE_RATE:-0.2}
+  - name: answer_relevance
+    description: 1 if the written answer addresses the user's question
+    type: builtin_judge
+    judge: RelevanceToQuery
+    inputs:                       # the question: root step, else the planning step (resumed request)
+      - inputs.user_query
+      - eval.dashboard_planning: inputs.user_query
+    outputs: outputs.response
+    skip_when:
+      outputs.status: paused_for_review
+    sample_rate: ${AILENS_JUDGE_SAMPLE_RATE:-0.2}
+  - name: answer_guidelines
+    description: 1 if the written answer follows every rule below
+    type: builtin_judge
+    judge: Guidelines
+    inputs:                       # the question: root step, else the planning step (resumed request)
+      - inputs.user_query
+      - eval.dashboard_planning: inputs.user_query
+    outputs: outputs.response
+    guidelines:
+      - The answer must not contain passwords, access tokens or database connection strings.
+      - If the data cannot answer the question, the answer says so instead of guessing.
+      # Not a rule here: "no numbers that are not in the charts". This judge sees only the written
+      # answer, never the chart data, so it failed correct answers (e.g. "Returned 6 rows").
+    skip_when:
+      outputs.status: paused_for_review
+    sample_rate: ${AILENS_JUDGE_SAMPLE_RATE:-0.2}
+
+  # ---- scored WITH golden data: against the golden answer key ---------------------------------
+  # Only questions that have an expected answer attached (ailens golden-answers) get this score;
+  # every other trace gets none. It reads everything Prism returns - the written answer and each
+  # chart's title, type, SQL and row count - because the chart values themselves are not recorded.
+  - name: answer_correctness
+    description: 1 if Prism's answer and charts match the expected facts in the golden answer key
+    type: builtin_judge
+    judge: Correctness
+    inputs:
+      - inputs.user_query
+      - eval.dashboard_planning: inputs.user_query
+    outputs: outputs
+    skip_when:
+      outputs.status: paused_for_review
+    sample_rate: 1.0

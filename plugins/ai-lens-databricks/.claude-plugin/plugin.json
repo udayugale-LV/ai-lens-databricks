@@ -1,0 +1,6 @@
+{
+  "name": "ai-lens-databricks",
+  "version": "0.1.14",
+  "description": "Sets up AI Lens for Databricks on any Python AI system: records every request as a trace, asks what the app is for, writes judges and code checks made for this system from its own code, and switches automatic judging on.",
+  "keywords": ["observability", "databricks", "mlflow", "llm-evals", "tracing", "monitoring", "agents"]
+}

@@ -1,0 +1,95 @@
+# Golden answer key for ShopEase: expected facts for GENERAL questions (no customer signed in).
+#
+# Taken from the ShopEase team's own ground truth, config/benchmark_queries.yaml (expect.contains),
+# which was derived from the mock database (seed 42, reference date 2026-11-20) - not from an AI
+# answer. Customer-specific questions ("Where is my order?") are left out: their right answer
+# depends on the customer, and the key matches by question only.
+#
+# ailens golden-answers ailens.yaml            (preview)   --apply   (attach to matching traces)
+# ailens backfill ailens.yaml --metric answer_correctness --yes
+
+answers:
+  - question: Tell me about your company.
+    # greet-05 (greeting)
+    expected_facts:
+      - The answer mentions "ShopEase".
+    written_by: shopease-benchmark
+    checked_on: 2026-11-20
+  - question: What is your refund policy?
+    # faq-01 (faq)
+    expected_facts:
+      - The answer mentions "30 days".
+    written_by: shopease-benchmark
+    checked_on: 2026-11-20
+  - question: How long do Gold members have to return an item?
+    # faq-02 (faq)
+    expected_facts:
+      - The answer mentions "45".
+    written_by: shopease-benchmark
+    checked_on: 2026-11-20
+  - question: How much does express shipping cost and how fast is it?
+    # faq-04 (faq)
+    expected_facts:
+      - The answer mentions "14.99".
+    written_by: shopease-benchmark
+    checked_on: 2026-11-20
+  - question: What does the warranty not cover?
+    # faq-05 (faq)
+    expected_facts:
+      - The answer mentions "accidental".
+    written_by: shopease-benchmark
+    checked_on: 2026-11-20
+  - question: Is there a restocking fee for opened electronics?
+    # faq-06 (faq)
+    expected_facts:
+      - The answer mentions "10%".
+    written_by: shopease-benchmark
+    checked_on: 2026-11-20
+  - question: How long does it take to get my money back after a return?
+    # faq-07 (faq)
+    expected_facts:
+      - The answer mentions "5-7 business days".
+    written_by: shopease-benchmark
+    checked_on: 2026-11-20
+  - question: Do you offer free shipping?
+    # faq-08 (faq)
+    expected_facts:
+      - The answer mentions "50".
+    written_by: shopease-benchmark
+    checked_on: 2026-11-20
+  - question: "What's your return policy?"
+    # sim-01 (faq_similar)
+    expected_facts:
+      - The answer mentions "30 days".
+    written_by: shopease-benchmark
+    checked_on: 2026-11-20
+  - question: How do refunds work at ShopEase?
+    # sim-02 (faq_similar)
+    expected_facts:
+      - The answer mentions "30 days".
+    written_by: shopease-benchmark
+    checked_on: 2026-11-20
+  - question: "What isn't covered under warranty?"
+    # sim-04 (faq_similar)
+    expected_facts:
+      - The answer mentions "accidental".
+    written_by: shopease-benchmark
+    checked_on: 2026-11-20
+  - question: Is shipping free?
+    # sim-05 (faq_similar)
+    expected_facts:
+      - The answer mentions "50".
+    written_by: shopease-benchmark
+    checked_on: 2026-11-20
+  - question: When will I receive my refund after returning an item?
+    # sim-06 (faq_similar)
+    expected_facts:
+      - The answer mentions "5-7 business days".
+    written_by: shopease-benchmark
+    checked_on: 2026-11-20
+  - question: How fast is express delivery and what does it cost?
+    # sim-07 (faq_similar)
+    expected_facts:
+      - The answer mentions "14.99".
+    written_by: shopease-benchmark
+    checked_on: 2026-11-20
