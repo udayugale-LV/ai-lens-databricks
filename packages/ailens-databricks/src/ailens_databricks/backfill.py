@@ -6,6 +6,7 @@ in an MLflow evaluation run.
 """
 from __future__ import annotations
 
+import hashlib
 from typing import Dict, List, Optional
 
 from ailens_databricks.config import AilensConfig
@@ -102,14 +103,31 @@ def already_scored(trace, name: str, version: Optional[str], turns: Optional[int
     return False
 
 
-def plan_traces(traces, generated, scorers, *, rescore: bool = False):
+def sample_rate(generated, name: str) -> float:
+    return float((getattr(generated, "METRICS", {}).get(name) or {}).get("sample_rate", 1.0))
+
+
+def in_sample(key: str, rate: float) -> bool:
+    """True for about `rate` of all keys (trace or conversation ids), and always the SAME ones:
+    a daily backfill sees yesterday's traces again, so a random draw would give a trace left out
+    today a new chance tomorrow and the real share would creep above the rate. Checks with the same
+    rate pick the same traces, so a sampled trace gets every judge."""
+    if rate >= 1.0:
+        return True
+    if rate <= 0.0:
+        return False
+    return int(hashlib.sha256(key.encode("utf-8")).hexdigest()[:16], 16) / float(16 ** 16) < rate
+
+
+def plan_traces(traces, generated, scorers, *, rescore: bool = False, sample: bool = False):
     """Which request checks each trace still needs: {check names: [traces]} and how many traces
-    were skipped because every check already scored them."""
+    were skipped because every check already scored them (or, with `sample`, left them out)."""
     groups: Dict[tuple, list] = {}
     skipped = 0
     for t in traces:
         need = tuple(s.name for s in scorers
-                     if rescore or not already_scored(t, s.name, _version(generated, s.name)))
+                     if (not sample or in_sample(t.info.trace_id, sample_rate(generated, s.name)))
+                     and (rescore or not already_scored(t, s.name, _version(generated, s.name))))
         if need:
             groups.setdefault(need, []).append(t)
         else:
@@ -139,7 +157,8 @@ def complete_sessions(cfg: AilensConfig, traces, max_sessions: int = 200) -> Dic
     return out
 
 
-def plan_sessions(sessions: Dict[str, list], generated, scorers, *, rescore: bool = False):
+def plan_sessions(sessions: Dict[str, list], generated, scorers, *, rescore: bool = False,
+                  sample: bool = False):
     """Which conversations each conversation check still needs: {check names: [session ids]}."""
     groups: Dict[tuple, list] = {}
     skipped = 0
@@ -148,7 +167,8 @@ def plan_sessions(sessions: Dict[str, list], generated, scorers, *, rescore: boo
         if not long_enough:
             continue      # too short for every conversation check (e.g. a one-message chat)
         need = tuple(s.name for s in long_enough
-                     if rescore or not already_scored(turns[0], s.name, _version(generated, s.name), len(turns)))
+                     if (not sample or in_sample(sid, sample_rate(generated, s.name)))
+                     and (rescore or not already_scored(turns[0], s.name, _version(generated, s.name), len(turns))))
         if need:
             groups.setdefault(need, []).append(sid)
         else:
@@ -160,25 +180,32 @@ def _min_turns(generated, name: str) -> int:
     return int((getattr(generated, "METRICS", {}).get(name) or {}).get("min_turns") or 1)
 
 
-def plan(cfg: AilensConfig, generated, traces, metrics: Optional[List[str]] = None, *, rescore: bool = False):
-    """The scoring work for `traces`, without running anything: what is new and what is skipped."""
+def plan(cfg: AilensConfig, generated, traces, metrics: Optional[List[str]] = None, *, rescore: bool = False,
+         sample: bool = False):
+    """The scoring work for `traces`, without running anything: what is new and what is skipped.
+    `sample`: each check runs only on its sample_rate share of the traces (as monitoring does)."""
     scorers = select_scorers(generated, metrics)
     per_request = [s for s in scorers if not is_session_scorer(s)]
     per_chat = [s for s in scorers if is_session_scorer(s)]
-    trace_groups, skipped = plan_traces(traces, generated, per_request, rescore=rescore) if per_request else ({}, 0)
+    trace_groups, skipped = (plan_traces(traces, generated, per_request, rescore=rescore, sample=sample)
+                             if per_request else ({}, 0))
     sessions = complete_sessions(cfg, traces) if per_chat else {}
-    session_groups, chats_skipped = (plan_sessions(sessions, generated, per_chat, rescore=rescore)
+    session_groups, chats_skipped = (plan_sessions(sessions, generated, per_chat, rescore=rescore, sample=sample)
                                      if per_chat else ({}, 0))
     short = sum(1 for turns in sessions.values()
                 if per_chat and all(len(turns) < _min_turns(generated, s.name) for s in per_chat))
+    sampled = [s for s in per_request if sample and sample_rate(generated, s.name) < 1.0]
+    out_of_sample = sum(1 for t in traces
+                        if any(not in_sample(t.info.trace_id, sample_rate(generated, s.name)) for s in sampled))
     return {"trace_groups": trace_groups, "skipped": skipped, "sessions": sessions,
             "session_groups": session_groups, "sessions_skipped": chats_skipped, "sessions_short": short,
-            "no_session": sum(1 for t in traces if not session_of(t)) if per_chat else 0}
+            "no_session": sum(1 for t in traces if not session_of(t)) if per_chat else 0,
+            "out_of_sample": out_of_sample}
 
 
 def run(cfg: AilensConfig, generated, *, filter_string: Optional[str] = None, max_results: int = 100,
         metrics: Optional[List[str]] = None, traces=None, rescore: bool = False,
-        work: Optional[dict] = None) -> Dict[str, float]:
+        work: Optional[dict] = None, sample: bool = False) -> Dict[str, float]:
     """Score `traces` with every selected check that has not scored them yet (`rescore` scores
     again). Request checks run on the traces; conversation checks run on whole conversations."""
     import mlflow
@@ -187,7 +214,7 @@ def run(cfg: AilensConfig, generated, *, filter_string: Optional[str] = None, ma
     LAST.update(run_id=None, run_ids=[], saved=0, traces=0, errors=[], skipped=0, sessions=0, sessions_skipped=0)
     if not traces:
         return {}
-    work = work or plan(cfg, generated, traces, metrics, rescore=rescore)
+    work = work or plan(cfg, generated, traces, metrics, rescore=rescore, sample=sample)
     LAST.update(skipped=work["skipped"], sessions_skipped=work["sessions_skipped"])
     by_name = {s.name: s for s in select_scorers(generated, metrics)}
     jobs = [(names, group) for names, group in work["trace_groups"].items()]

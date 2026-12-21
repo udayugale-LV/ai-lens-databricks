@@ -208,6 +208,48 @@ def _req(d: Dict[str, Any], key: str, where: str) -> Any:
     return d[key]
 
 
+def _parse_dotenv(text: str) -> Dict[str, str]:
+    """KEY=VALUE lines of a .env file. Blank lines and # comments are skipped, a leading `export `
+    is allowed, and matching quotes around the value are removed. No ${...} expansion."""
+    out: Dict[str, str] = {}
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[len("export "):].lstrip()
+        key, sep, value = line.partition("=")
+        key, value = key.strip(), value.strip()
+        if not sep or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
+            continue
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+            value = value[1:-1]
+        elif " #" in value:                       # KEY=value   # comment
+            value = value.split(" #", 1)[0].rstrip()
+        out[key] = value
+    return out
+
+
+def load_dotenv_beside(config_path: Path) -> List[str]:
+    """Load the `.env` next to ailens.yaml into the environment, so each AI system keeps its own
+    settings (experiment, Unity Catalog, warehouse, profile) and terminal commands need no `set`.
+
+    A variable that is already set always wins: a `set` in the terminal, the app's own .env, or a
+    Databricks job parameter. AILENS_DOTENV=off skips the file. Returns the names it set (never
+    the values: a .env may also hold secrets of the app)."""
+    if os.environ.get("AILENS_DOTENV", "").strip().lower() in ("off", "false", "0", "no"):
+        return []
+    env_file = config_path.parent / ".env"
+    if not env_file.is_file():
+        return []
+    added = []
+    for key, value in _parse_dotenv(env_file.read_text(encoding="utf-8-sig")).items():
+        if key not in os.environ:
+            os.environ[key] = value
+            added.append(key)
+    return added
+
+
 def _expand_env(value: Any) -> Any:
     """${VAR} or ${VAR:-default} in any string value is filled from the environment, so one file
     serves dev/staging/prod without copies. Secrets must never be written into ailens.yaml."""
@@ -424,6 +466,7 @@ def load_config(path: str | os.PathLike) -> AilensConfig:
     p = Path(path).resolve()
     if not p.is_file():
         raise ConfigError(f"config file not found: {p}")
+    load_dotenv_beside(p)
     raw = _expand_env(yaml.safe_load(p.read_text(encoding="utf-8")) or {})
     base_dir = p.parent
 

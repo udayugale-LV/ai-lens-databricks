@@ -1,44 +1,95 @@
 {
-  "name": "ailens-prism-human-review",
-  "description": "AI Lens daily human review for Prism: review-queue --apply, then review-harvest --write-uc. No judge model calls.",
-  "tags": { "app": "prism", "ailens": "human-review" },
+  "name": "ailens-prism-daily",
+  "description": "AI Lens daily loop for Prism: backfill --sample (judges new traces, 3 in 10 requests), then review-queue --apply, then review-harvest --write-uc. Replaces Databricks automatic monitoring (Trace Metrics Computation Job) for Prism.",
+  "tags": {
+    "app": "prism",
+    "ailens": "daily"
+  },
   "max_concurrent_runs": 1,
-  "timeout_seconds": 3600,
+  "timeout_seconds": 7200,
   "schedule": {
     "quartz_cron_expression": "0 0 7 * * ?",
     "timezone_id": "Asia/Kolkata",
     "pause_status": "UNPAUSED"
   },
   "email_notifications": {
-    "on_failure": ["udaybhaskar.ugale@latentviewo365.onmicrosoft.com"]
+    "on_failure": [
+      "udaybhaskar.ugale@latentviewo365.onmicrosoft.com"
+    ]
   },
   "parameters": [
-    { "name": "sql_warehouse_id", "default": "<SQL_WAREHOUSE_ID>" },
-    { "name": "review_table", "default": "<CATALOG.SCHEMA.ailens_reviews>" },
-    { "name": "uc_catalog", "default": "" },
-    { "name": "experiment", "default": "" },
-    { "name": "environment", "default": "dev" }
+    {
+      "name": "sql_warehouse_id",
+      "default": "<SQL_WAREHOUSE_ID>"
+    },
+    {
+      "name": "review_table",
+      "default": "<CATALOG.SCHEMA.ailens_reviews>"
+    },
+    {
+      "name": "uc_catalog",
+      "default": ""
+    },
+    {
+      "name": "experiment",
+      "default": ""
+    },
+    {
+      "name": "environment",
+      "default": "dev"
+    },
+    {
+      "name": "max_traces",
+      "default": "500"
+    }
   ],
   "tasks": [
+    {
+      "task_key": "score",
+      "description": "Judge the newest traces not scored yet: code checks on every request, judges on their sample_rate share (always the same requests)",
+      "notebook_task": {
+        "notebook_path": "<REPO_PATH>/examples/prism/jobs/human_review",
+        "source": "WORKSPACE",
+        "base_parameters": {
+          "step": "score"
+        }
+      },
+      "max_retries": 1,
+      "min_retry_interval_millis": 300000
+    },
     {
       "task_key": "review_queue",
       "description": "Golden data from reviewers' answers, automatic decisions for repeat cases, new low scores to the Review App",
       "notebook_task": {
         "notebook_path": "<REPO_PATH>/examples/prism/jobs/human_review",
         "source": "WORKSPACE",
-        "base_parameters": { "step": "queue" }
+        "base_parameters": {
+          "step": "queue"
+        }
       },
       "max_retries": 1,
-      "min_retry_interval_millis": 300000
+      "min_retry_interval_millis": 300000,
+      "depends_on": [
+        {
+          "task_key": "score"
+        }
+      ],
+      "run_if": "ALL_DONE"
     },
     {
       "task_key": "review_harvest",
       "description": "Collect verdicts, report false-alarm rates, save them to the review table",
-      "depends_on": [{ "task_key": "review_queue" }],
+      "depends_on": [
+        {
+          "task_key": "review_queue"
+        }
+      ],
       "notebook_task": {
         "notebook_path": "<REPO_PATH>/examples/prism/jobs/human_review",
         "source": "WORKSPACE",
-        "base_parameters": { "step": "harvest" }
+        "base_parameters": {
+          "step": "harvest"
+        }
       },
       "max_retries": 1,
       "min_retry_interval_millis": 300000

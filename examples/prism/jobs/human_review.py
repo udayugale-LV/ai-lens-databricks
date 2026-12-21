@@ -1,22 +1,25 @@
 # Databricks notebook source
 # MAGIC %md
-# MAGIC # Prism - daily human review (AI Lens)
+# MAGIC # Prism - daily judging and human review (AI Lens)
 # MAGIC
-# MAGIC Runs one step of the human-review loop for Prism. The daily job runs it twice, in order:
+# MAGIC Runs one step of Prism's daily loop. The daily job runs the three steps in order:
 # MAGIC
 # MAGIC | step | command it runs | what it does |
 # MAGIC |---|---|---|
+# MAGIC | `score` | `ailens backfill ailens.yaml --sample --yes --max <max_traces>` | judges the newest traces not scored yet: code checks on every request, judges on their `sample_rate` share (0.3 = 3 in 10, always the same requests) |
 # MAGIC | `queue` | `ailens review-queue ailens.yaml --apply` | saves reviewers' answers as golden data, decides repeat cases from it, sends new low scores to the Review App |
-# MAGIC | `harvest` | `ailens review-harvest ailens.yaml --write-uc` | collects every verdict, reports the false-alarm rate per check, saves the verdicts to the review table |
+# MAGIC | `harvest` | `ailens review-harvest ailens.yaml --write-uc`, then `ailens golden-dataset ailens.yaml --apply` | collects every verdict, reports the false-alarm rate per check, saves the verdicts to the review table, and copies the golden set to the experiment's Datasets |
 # MAGIC
-# MAGIC **Cost:** only this notebook's serverless compute. Neither step calls a judge model.
+# MAGIC **Cost:** `score` makes the judge model calls (billed per judged request); `queue` and
+# MAGIC `harvest` call no judge model, only this notebook's serverless compute.
 # MAGIC
 # MAGIC **Run by hand:** set the boxes at the top, then **Run all**. The job passes the same values as
 # MAGIC task parameters (see `human_review_job.json`).
 
 # COMMAND ----------
 
-dbutils.widgets.dropdown("step", "queue", ["queue", "harvest"], "Step")
+dbutils.widgets.dropdown("step", "queue", ["score", "queue", "harvest"], "Step")
+dbutils.widgets.text("max_traces", "500", "Newest traces to look at (score step)")
 dbutils.widgets.text("sql_warehouse_id", "", "SQL warehouse ID")
 dbutils.widgets.text("review_table", "", "Review table (catalog.schema.table)")
 dbutils.widgets.text("uc_catalog", "", "UC trace catalog (empty = experiment storage)")
@@ -75,7 +78,13 @@ for key, value in settings.items():
 
 from ailens_databricks.cli import main
 
-if STEP == "queue":
+if STEP == "score":
+    # --sample: judges run on their sample_rate share of the traces (set in ailens.yaml; do not set
+    # AILENS_JUDGE_SAMPLE_RATE here, generated_scorers.py is compiled with the yaml's value).
+    # Traces already scored are skipped, so a rerun or retry makes no second model call.
+    max_traces = dbutils.widgets.get("max_traces").strip() or "500"
+    args = ["backfill", CONFIG, "--sample", "--yes", "--max", max_traces]
+elif STEP == "queue":
     args = ["review-queue", CONFIG, "--apply"]
 elif STEP == "harvest":
     # Saving verdicts needs a warehouse and a table (or a UC catalog, which gives
@@ -86,9 +95,15 @@ elif STEP == "harvest":
         print("NOTE: sql_warehouse_id and review_table (or uc_catalog) are not both set - "
               "reporting only, no verdicts saved to Unity Catalog.")
 else:
-    raise ValueError(f"unknown step {STEP!r}: use 'queue' or 'harvest'")
+    raise ValueError(f"unknown step {STEP!r}: use 'score', 'queue' or 'harvest'")
 
 print("running: ailens " + " ".join(args) + "\n")
 # --debug (a top-level option, so it goes before the command) lets any error reach the job as a
 # failed run with the full traceback.
 main(["--debug"] + args)
+
+if STEP == "harvest":
+    # Copy the golden set (human verdicts on the traces) into the evaluation dataset shown under
+    # the experiment's Datasets: <catalog>.<schema>.prism_golden_set, next to the review table.
+    print("\nrunning: ailens golden-dataset " + CONFIG + " --apply\n")
+    main(["--debug", "golden-dataset", CONFIG, "--apply"])

@@ -1,10 +1,10 @@
 """`ailens` command line. Every command takes the app's ailens.yaml.
 
 Read-only / free:     validate, compile, check, sql, monitor (plan), review-queue (plan), review-harvest,
-                      golden-list
+                      golden-list, golden-dataset (plan)
 Change Databricks:    init-experiment, monitor --apply, monitor-stop, review-queue --apply (writes
                       human verdicts to the golden set, records automatic decisions, queues the rest),
-                      review-harvest --write-uc
+                      review-harvest --write-uc, golden-dataset --apply (golden set -> Datasets)
 Billed model calls:   backfill (judge metrics), judge-compare   -> need --yes
 """
 from __future__ import annotations
@@ -150,14 +150,17 @@ def cmd_backfill(a):
     chats = [s.name for s in scorers if backfill.is_session_scorer(s)]
     print(f"{len(traces)} traces x {len(scorers)} metrics ({len(judges)} use a judge model"
           + (f"; {len(chats)} judge whole conversations" if chats else "") + ")")
-    work = backfill.plan(cfg, gen, traces, a.metric, rescore=a.rescore)
+    work = backfill.plan(cfg, gen, traces, a.metric, rescore=a.rescore, sample=a.sample)
     new = {t.info.trace_id: t for group in work["trace_groups"].values() for t in group}
     for t in list(new.values())[:10]:
         preview = str(getattr(t.info, "request_preview", "") or "").replace("\n", " ")[:90]
         print(f"  {t.info.trace_id}  {preview}")
+    if work.get("out_of_sample"):
+        print(f"sampling: {work['out_of_sample']} of {len(traces)} traces are outside the sample_rate of "
+              "some checks and get only the other checks (always the same traces left out)")
     if work["skipped"]:
-        print(f"skipped {work['skipped']} traces already scored by these checks (same version) - "
-              "use --rescore to score them again")
+        print(f"skipped {work['skipped']} traces already scored by these checks (same version)"
+              + (" or outside their sample" if a.sample else "") + " - use --rescore to score them again")
     per_check: dict = {}
     for names, group in work["trace_groups"].items():
         for n in names:
@@ -166,7 +169,7 @@ def cmd_backfill(a):
         print("to score: " + ", ".join(f"{n} ({c})" for n, c in per_check.items()))
     message_checks = len(scorers) - len(chats)
     partly_done = any(len(names) < message_checks for names in work["trace_groups"])
-    if partly_done:
+    if partly_done and not a.sample:
         print("note: a check that does not apply to a trace (e.g. no expected answer, no retrieval step) "
               "leaves no score, so it is tried again next time - it makes no model call then")
     if chats:
@@ -183,7 +186,8 @@ def cmd_backfill(a):
     if needs_judge and not a.yes:
         sys.exit("judge metrics make billed model calls (about one per evaluated step per trace) - rerun with --yes")
     try:
-        metrics = backfill.run(cfg, gen, metrics=a.metric, traces=traces, rescore=a.rescore, work=work)
+        metrics = backfill.run(cfg, gen, metrics=a.metric, traces=traces, rescore=a.rescore, work=work,
+                               sample=a.sample)
     except backfill.ScoresNotSaved as exc:
         print(json.dumps(exc.metrics, indent=2, sort_keys=True))
         _print_check_errors(backfill.LAST.get("errors") or [])
@@ -294,6 +298,21 @@ def cmd_golden_list(a):
                    "judge_score": g.judge_score, "trace_id": g.trace_id, "question": g.question[:50]}
                   for g in sorted(golden, key=lambda g: (g.metric, g.reviewed_at))])
     print(f"\n{len(golden)} human verdicts in the golden set (Databricks: filter Traces by tag {feedback.GOLDEN} = true)")
+
+
+def cmd_golden_dataset(a):
+    from ailens_databricks import golden_dataset
+    cfg = _cfg(a.config)
+    target, records, created = golden_dataset.sync(cfg, apply=a.apply, name=a.name)
+    _print_table([{"question": r.question[:50], "verdicts": ", ".join(f"{m}={v}" for m, v in sorted(r.verdicts.items())),
+                   "expected": ",".join(sorted(r.expected)) or "-", "traces": len(set(r.traces))} for r in records])
+    if not records:
+        print(f"\nno golden questions yet: nothing to write to {target}")
+    elif a.apply:
+        print(f"\n{len(records)} golden questions {'written to new' if created else 'merged into'} dataset {target} "
+              f"(experiment > Datasets)")
+    else:
+        print(f"\nplan only - {len(records)} golden questions for dataset {target}; rerun with --apply to write them")
 
 
 def cmd_golden_answers(a):
@@ -458,6 +477,9 @@ def main(argv: Optional[List[str]] = None) -> None:
     sp.add_argument("--yes", action="store_true")
     sp.add_argument("--rescore", action="store_true",
                     help="score again traces these checks already scored (adds a second score)")
+    sp.add_argument("--sample", action="store_true",
+                    help="run each check only on its sample_rate share of the traces, like monitoring "
+                         "(always the same traces, so a daily run never samples a trace twice)")
 
     sp = add("monitor", cmd_monitor, "plan / apply production monitoring scorers")
     sp.add_argument("--apply", action="store_true"); sp.add_argument("--prune", action="store_true")
@@ -469,6 +491,10 @@ def main(argv: Optional[List[str]] = None) -> None:
     sp.add_argument("--filter"); sp.add_argument("--max", type=int, default=500); sp.add_argument("--apply", action="store_true")
     sp.add_argument("--no-reuse", action="store_true", help="send every low score to people (ignore earlier verdicts)")
     add("golden-list", cmd_golden_list, "list the human verdicts in the golden set")
+    sp = add("golden-dataset", cmd_golden_dataset,
+             "copy the golden set into an evaluation dataset (experiment > Datasets)")
+    sp.add_argument("--apply", action="store_true")
+    sp.add_argument("--name", help="dataset name (UC table on Databricks); default <catalog>.<schema>.<app>_golden_set")
     sp = add("golden-answers", cmd_golden_answers,
              "attach the golden answer key's expected answers to matching traces")
     sp.add_argument("--filter"); sp.add_argument("--max", type=int, default=200); sp.add_argument("--apply", action="store_true")

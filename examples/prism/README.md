@@ -14,13 +14,17 @@
 
 Steps:
 1. Copy this folder into the Prism repo (e.g. `ai_lens/`).
-2. The experiment is `/Users/udaybhaskar.ugale@latentviewo365.onmicrosoft.com/prism-ai-lens-evals`
-   (renamed from `prism-ai-lens-test` in the same folder on 15 Dec 2026). Prism's `.env` must use the same `MLFLOW_EXPERIMENT_NAME`, or Prism creates a new,
-   empty experiment under the old name. Then `ailens validate ai_lens/ailens.yaml` (check the experiment line)
+2. The experiment is `/Users/udaybhaskar.ugale@latentviewo365.onmicrosoft.com/prism-ai-lens-uc`
+   (traces stored in Unity Catalog, `dev.ai_lens.prism_otel_*`; used for everything since 18 Dec 2026,
+   replacing `prism-ai-lens-evals`). Prism's `.env` must use the same `MLFLOW_EXPERIMENT_NAME`, and
+   commands on Unity Catalog traces also need `AILENS_UC_CATALOG=dev` and `AILENS_SQL_WAREHOUSE_ID`. Then `ailens validate ai_lens/ailens.yaml` (check the experiment line)
    and `ailens compile ai_lens/ailens.yaml`.
 3. Run Prism with tracing on, ask a few questions, then
    `ailens backfill ai_lens/ailens.yaml --max 5 --yes` to score them once (about 16 judge calls
    per 2-chart question).
-4. Automatic judging: switch it on once with `ailens monitor ai_lens/ailens.yaml --apply` (billed per
-   judged request). Prism sends its traces with its own code (`app/core/observability.py`), not with
-   AI Lens' `tracing.init`, so it does not switch judging on by itself at start-up.
+4. Daily judging and review: one Databricks job (`jobs/README.md`) judges new traces at 07:00 IST
+   (`ailens backfill --sample`, judges on 3 in 10 requests), then sends low scores to human review
+   and collects the verdicts. Databricks automatic monitoring (`ailens monitor --apply`) is not
+   used: running both would judge and bill the same traffic twice. `monitoring.auto_start` is
+   `false`, and Prism sends its traces with its own code (`app/core/observability.py`), not with
+   AI Lens' `tracing.init`, so nothing switches monitoring on at start-up.

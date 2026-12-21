@@ -23,9 +23,11 @@ databricks:
   # MUST be the experiment Prism writes its traces to. Prism reads MLFLOW_EXPERIMENT_NAME (its
   # .env or the Databricks App env), so this reads the same variable. Prism's .env is not loaded
   # into your terminal: set MLFLOW_EXPERIMENT_NAME there too, or write the path here.
-  # Renamed 15 Dec 2026 from .../prism-ai-lens-test (a rename in Databricks keeps every trace,
-  # score and review session). Prism's .env MLFLOW_EXPERIMENT_NAME must be this same path.
-  experiment: "${MLFLOW_EXPERIMENT_NAME:-/Users/udaybhaskar.ugale@latentviewo365.onmicrosoft.com/prism-ai-lens-evals}"
+  # Since 18 Dec 2026 everything runs on .../prism-ai-lens-uc (traces in Unity Catalog,
+  # dev.ai_lens.prism_otel_*): Prism's traces, judging, the daily review job and golden data.
+  # The earlier .../prism-ai-lens-evals (experiment storage, 10-15 Dec traces) is no longer used.
+  # Prism's .env MLFLOW_EXPERIMENT_NAME must be this same path.
+  experiment: "${MLFLOW_EXPERIMENT_NAME:-/Users/udaybhaskar.ugale@latentviewo365.onmicrosoft.com/prism-ai-lens-uc}"
   sql_warehouse_id: ${AILENS_SQL_WAREHOUSE_ID:-}
   # Unity Catalog trace storage: ON when AILENS_UC_CATALOG is set, OFF (experiment storage) when
   # it is empty. An experiment can only be bound to Unity Catalog when it is CREATED, so with UC
@@ -38,7 +40,7 @@ databricks:
   # Golden data table: `ailens review-harvest --write-uc` writes every human verdict here.
   # Empty = <trace_location catalog>.<schema>.ailens_reviews; with experiment storage (no UC
   # catalog) set AILENS_REVIEW_TABLE, e.g. dev.ai_lens.ailens_reviews (needs AILENS_SQL_WAREHOUSE_ID).
-  review_table: ${AILENS_REVIEW_TABLE:-}
+  review_table: ${AILENS_REVIEW_TABLE:-dev.ai_lens.ailens_reviews}
 
 judge:
   # "databricks" = Databricks' built-in judge. Or a model served in the workspace, e.g.
@@ -75,11 +77,15 @@ redaction:
 
 monitoring:
   filter: null            # e.g. "tags.environment = 'prod'"
-  auto_start: ${AILENS_AUTO_START:-true}   # judging starts when the app first starts; false = wait for the switch
+  # false: Databricks automatic monitoring stays off. Prism is judged by the daily job instead
+  # (jobs/README.md: `ailens backfill --sample`, then review), so the app must not start
+  # monitoring too, or the same traffic is judged and billed twice. true = app starts monitoring.
+  auto_start: ${AILENS_AUTO_START:-false}
 
 metrics:
-  # Judges start at sample_rate 0.2 (1 in 5 requests) to keep model cost low in production;
+  # Judges run at sample_rate 0.3 (3 in 10 requests, always the same ones) to keep model cost low;
   # code checks are free and run on every request. Raise after looking at the cost.
+  # Changing a rate changes generated_scorers.py: run `ailens compile ailens.yaml` afterwards.
   # For a short test with few questions: set AILENS_JUDGE_SAMPLE_RATE=1.0 (judge every question).
 
   # ---- dashboard planning: once per request ------------------------------------------------
@@ -87,56 +93,56 @@ metrics:
     type: span_prompt_judge
     span: eval.dashboard_planning
     prompt_file: prompts/plan-coverage.prompt.md
-    sample_rate: ${AILENS_JUDGE_SAMPLE_RATE:-0.2}
+    sample_rate: ${AILENS_JUDGE_SAMPLE_RATE:-0.3}
   - name: plan-redundancy
     type: span_prompt_judge
     span: eval.dashboard_planning
     prompt_file: prompts/plan-redundancy.prompt.md
-    sample_rate: ${AILENS_JUDGE_SAMPLE_RATE:-0.2}
+    sample_rate: ${AILENS_JUDGE_SAMPLE_RATE:-0.3}
   - name: plan-scope-fidelity
     type: span_prompt_judge
     span: eval.dashboard_planning
     prompt_file: prompts/plan-scope-fidelity.prompt.md
-    sample_rate: ${AILENS_JUDGE_SAMPLE_RATE:-0.2}
+    sample_rate: ${AILENS_JUDGE_SAMPLE_RATE:-0.3}
   - name: plan-schema-grounding
     type: span_prompt_judge
     span: eval.dashboard_planning
     prompt_file: prompts/plan-schema-grounding.prompt.md
-    sample_rate: ${AILENS_JUDGE_SAMPLE_RATE:-0.2}
+    sample_rate: ${AILENS_JUDGE_SAMPLE_RATE:-0.3}
 
   # ---- query planning: once per chart ------------------------------------------------------
   - name: qplan-intent-alignment
     type: span_prompt_judge
     span: eval.query_planning
     prompt_file: prompts/qplan-intent-alignment.prompt.md
-    sample_rate: ${AILENS_JUDGE_SAMPLE_RATE:-0.2}
+    sample_rate: ${AILENS_JUDGE_SAMPLE_RATE:-0.3}
   - name: qplan-schema-validity
     type: span_prompt_judge
     span: eval.query_planning
     prompt_file: prompts/qplan-schema-validity.prompt.md
-    sample_rate: ${AILENS_JUDGE_SAMPLE_RATE:-0.2}
+    sample_rate: ${AILENS_JUDGE_SAMPLE_RATE:-0.3}
   - name: qplan-complexity-fit
     type: span_prompt_judge
     span: eval.query_planning
     prompt_file: prompts/qplan-complexity-fit.prompt.md
-    sample_rate: ${AILENS_JUDGE_SAMPLE_RATE:-0.2}
+    sample_rate: ${AILENS_JUDGE_SAMPLE_RATE:-0.3}
 
   # ---- SQL generation: once per chart (and per retry) --------------------------------------
   - name: sql-plan-faithfulness
     type: span_prompt_judge
     span: eval.sql_generation
     prompt_file: prompts/sql-plan-faithfulness.prompt.md
-    sample_rate: ${AILENS_JUDGE_SAMPLE_RATE:-0.2}
+    sample_rate: ${AILENS_JUDGE_SAMPLE_RATE:-0.3}
   - name: sql-schema-grounding
     type: span_prompt_judge
     span: eval.sql_generation
     prompt_file: prompts/sql-schema-grounding.prompt.md
-    sample_rate: ${AILENS_JUDGE_SAMPLE_RATE:-0.2}
+    sample_rate: ${AILENS_JUDGE_SAMPLE_RATE:-0.3}
   - name: sql-filter-literal-fit
     type: span_prompt_judge
     span: eval.sql_generation
     prompt_file: prompts/sql-filter-literal-fit.prompt.md
-    sample_rate: ${AILENS_JUDGE_SAMPLE_RATE:-0.2}
+    sample_rate: ${AILENS_JUDGE_SAMPLE_RATE:-0.3}
 
   # ---- code checks (free; run on every request) -------------------------------------------
   - name: sql_safety
@@ -181,7 +187,7 @@ metrics:
     outputs: outputs.response
     skip_when:
       outputs.status: paused_for_review
-    sample_rate: ${AILENS_JUDGE_SAMPLE_RATE:-0.2}
+    sample_rate: ${AILENS_JUDGE_SAMPLE_RATE:-0.3}
   - name: answer_relevance
     description: 1 if the written answer addresses the user's question
     type: builtin_judge
@@ -192,7 +198,7 @@ metrics:
     outputs: outputs.response
     skip_when:
       outputs.status: paused_for_review
-    sample_rate: ${AILENS_JUDGE_SAMPLE_RATE:-0.2}
+    sample_rate: ${AILENS_JUDGE_SAMPLE_RATE:-0.3}
   - name: answer_guidelines
     description: 1 if the written answer follows every rule below
     type: builtin_judge
@@ -208,7 +214,7 @@ metrics:
       # answer, never the chart data, so it failed correct answers (e.g. "Returned 6 rows").
     skip_when:
       outputs.status: paused_for_review
-    sample_rate: ${AILENS_JUDGE_SAMPLE_RATE:-0.2}
+    sample_rate: ${AILENS_JUDGE_SAMPLE_RATE:-0.3}
 
   # ---- scored WITH golden data: against the golden answer key ---------------------------------
   # Only questions that have an expected answer attached (ailens golden-answers) get this score;

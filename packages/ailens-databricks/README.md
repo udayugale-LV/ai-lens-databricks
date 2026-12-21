@@ -38,6 +38,14 @@ Inside Databricks (notebook or job): `%pip install /Workspace/<path>/ailens-data
 wheel from your artifact store). On a laptop: `uv add ./packages/ailens-databricks` and log in
 with `databricks auth login --profile <name>`. Requires Python >= 3.10, MLflow 3.18.1+ (the version every API was checked against).
 
+**Settings per AI system (`.env`):** `ailens.yaml` reads its settings from the environment
+(`${MLFLOW_EXPERIMENT_NAME:-...}`, `${AILENS_UC_CATALOG:-}`, ...). Put them in a `.env` next to
+that system's `ailens.yaml` (start from its `.env.example`, e.g. `examples/prism/.env.example`):
+every `ailens` command and `tracing.init` load it, so no `set` is needed in the terminal and each
+system keeps its own experiment, catalog and warehouse. A variable already set (a terminal `set`,
+the app's own `.env`, a Databricks job parameter) always wins; `AILENS_DOTENV=off` skips the file.
+`.env` is git-ignored; never put tokens in it for AI Lens (the login stays in `databricks auth login`).
+
 ## Add AI Lens to an app
 
 1. **Trace it** (once at start-up):
@@ -114,6 +122,7 @@ start completes it.
 | `ailens monitor-stop --yes` | stops every scorer, switch off (the app does not restart them) | no |
 | `ailens review-queue [--apply] [--no-reuse]` | `--apply` writes reviewers' verdicts to the golden set, records automatic decisions, adds the rest to review sessions | no |
 | `ailens golden-list` | no - lists the human verdicts in the golden set | no |
+| `ailens golden-dataset [--apply] [--name]` | `--apply` copies the golden set into an evaluation dataset (experiment > Datasets) | no |
 | `ailens golden-answers [--apply]` | `--apply` attaches the golden answer key's expected answers to matching traces | no |
 | `ailens review-harvest [--write-uc]` | `--write-uc` upserts verdicts into UC | no |
 | `ailens judge-compare --yes` | no | yes |
@@ -214,6 +223,18 @@ such as `question` / `user_query`). When some requests carry it elsewhere, list 
 order with `review.reuse.question_from` (same form as a ready-made check's `inputs:`), e.g.
 `[inputs.user_query, "eval.dashboard_planning: inputs.user_query"]`. A trace whose question is in
 none of them is never matched: it goes to a person.
+
+### The golden set under Datasets
+
+`ailens golden-dataset <config> --apply` copies the golden set into an MLflow evaluation dataset
+linked to the experiment, so it can be browsed under the experiment's **Datasets** and used with
+`mlflow.genai.evaluate`. One record per golden question: `inputs` = `{"question": ...}`,
+`expectations` = `human_verdict:<metric>` (real_issue / false_alarm) for every metric a person
+decided, `expected_facts` / `expected_response` when the golden answer key gave the trace one, and
+`golden_source_traces`. Records are merged by question, so running it again updates them instead of
+adding copies. On Databricks the dataset is the Unity Catalog table
+`<catalog>.<schema>.<app>_golden_set`, next to the review table (`--name` to choose another). The
+Prism daily job runs it after `review-harvest`. The traces stay the source: the dataset is a copy.
 
 ## Golden answer key (scoring with golden data)
 

@@ -126,22 +126,63 @@ def _ensure_schema(metric: str, experiment_id: str):
     return create_label_schema(**common, experiment_id=experiment_id)
 
 
+def _is_throttled(exc: Exception) -> bool:
+    """Databricks' "slow down" answer (HTTP 429 / RESOURCE_EXHAUSTED), however it is wrapped."""
+    resp = getattr(exc, "response", None)
+    if getattr(resp, "status_code", None) == 429:
+        return True
+    text = str(exc)
+    return "429" in text or "RESOURCE_EXHAUSTED" in text or "Too Many Requests" in text
+
+
+def _retry(fn, *args, attempts: int = 6, first_wait: float = 2.0, **kwargs):
+    """Call `fn`, waiting and trying again when Databricks throttles the Review App API.
+
+    The labeling-session API answers 429 to bursts of calls (seen on the daily job, 18 Dec 2026).
+    Waits 2, 4, 8, 16, 32 s (plus a little jitter), about a minute in all, then gives up and raises.
+    Any other error is raised at once."""
+    import random
+    import time
+    for attempt in range(attempts):
+        try:
+            return fn(*args, **kwargs)
+        except Exception as exc:  # noqa: BLE001 - re-raised unless it is throttling
+            if attempt == attempts - 1 or not _is_throttled(exc):
+                raise
+            time.sleep(first_wait * (2 ** attempt) + random.uniform(0, 1))
+
+
+# Labeling sessions of the active experiment, listed ONCE per queue() / collect() run. Listing
+# them again for every metric fired a burst of calls that Databricks refused with 429.
+_sessions: Optional[list] = None
+
+
+def _reset_sessions() -> None:
+    global _sessions
+    _sessions = None
+
+
 def _get_session(cfg: AilensConfig, metric: str, create: bool):
     """The metric's labeling session in the ACTIVE experiment (callers activate the app's)."""
+    global _sessions
     from mlflow.genai.labeling import create_labeling_session, get_labeling_sessions
+    if _sessions is None:
+        _sessions = list(_retry(get_labeling_sessions))
     name = session_name(cfg, metric)
-    for s in get_labeling_sessions():
+    for s in _sessions:
         if s.name == name:
             return s
     if not create:
         return None
-    return create_labeling_session(name=name, assigned_users=cfg.review.reviewers,
-                                   label_schemas=[schema_name(metric)])
+    sess = _retry(create_labeling_session, name=name, assigned_users=cfg.review.reviewers,
+                  label_schemas=[schema_name(metric)])
+    _sessions.append(sess)
+    return sess
 
 
 def _session_traces(sess) -> list:
     import mlflow
-    return mlflow.search_traces(run_id=sess.mlflow_run_id, return_type="list")
+    return _retry(mlflow.search_traces, run_id=sess.mlflow_run_id, return_type="list")
 
 
 def _source_id(trace) -> str:
@@ -175,6 +216,7 @@ def queue(cfg: AilensConfig, traces, *, apply: bool = False,
     from ailens_databricks import feedback
     from ailens_databricks.backfill import activate
     exp = activate(cfg) if apply else None
+    _reset_sessions()
     plan: Dict[str, List[Candidate]] = {}
     tags_of = {t.info.trace_id: (t.info.tags or {}) for t in traces}
     reviewed = {(g.trace_id, g.metric) for g in (golden or [])}   # incl. verdicts not written yet (plan)
@@ -215,7 +257,7 @@ def queue(cfg: AilensConfig, traces, *, apply: bool = False,
             already = {_source_id(t) for t in _session_traces(sess)}
             picked = [c for c in picked if c.trace_id not in already]
             if picked:
-                sess.add_traces([_for_review(get_full(c.trace_id), c) for c in picked])
+                _retry(sess.add_traces, [_for_review(get_full(c.trace_id), c) for c in picked])
             if links is not None:
                 url = getattr(sess, "url", None)
                 if url:
@@ -243,6 +285,7 @@ def collect(cfg: AilensConfig) -> List[Verdict]:
     """Reviewer verdicts, each linked to the ORIGINAL trace and the judge score it reviewed."""
     from ailens_databricks.backfill import activate
     activate(cfg)
+    _reset_sessions()
     rows: List[Verdict] = []
     for m in cfg.review_metrics():
         sess = _get_session(cfg, m.name, create=False)
