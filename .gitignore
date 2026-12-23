@@ -25,3 +25,6 @@ mlruns/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Job files filled with real workspace values (warehouse ID, paths)
+*.filled.json

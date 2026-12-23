@@ -195,6 +195,13 @@ def render_module(cfg: AilensConfig, config_label: str) -> Tuple[str, List[str]]
         # whole-check limit (300 s by default) would instead throw away every answer for the
         # trace when one call is slow, so it is switched off for them.
         decorator_extra = ", timeout=0" if m.type in ("span_prompt_judge", "builtin_judge") else ""
+        # The judge body names its pass flag `pass:<check>`, which MLflow refuses as a metric name.
+        # Renamed here, outside the body, so the check's version (a hash of the body) stays the same
+        # and traces it already scored are not judged again. Only rendered for checks with the flag.
+        rename_pass = (
+            "        if (getattr(_f, 'name', None) or '').startswith('pass:'):\n"
+            "            _f.name = 'pass.' + _f.name[len('pass:'):]\n"
+        ) if params.get("emit_pass_flag") else ""
         # The check runs inside _check(); every score it returns is stamped with the check's version,
         # so backfill can tell which traces this exact check already scored (no double scores).
         parts.append(
@@ -206,6 +213,7 @@ def render_module(cfg: AilensConfig, config_label: str) -> Tuple[str, List[str]]
             f"{_indent(body, 8)}\n"
             f"\n    out = _check({arg})\n"
             f"    for _f in (out if isinstance(out, list) else [out]):\n"
+            f"{rename_pass}"
             f"        if hasattr(_f, 'metadata'):\n"
             f"            _f.metadata = {{**(_f.metadata or {{}}), {VERSION_KEY!r}: {version!r}}}\n"
             f"    return out\n"

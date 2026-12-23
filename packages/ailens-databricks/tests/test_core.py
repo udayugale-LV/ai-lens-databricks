@@ -155,7 +155,7 @@ def test_judge_per_span(generated, traces, fake_judge):
     fb = generated.score_sql_schema_grounding(trace=traces["partial"])
     scores = _by(fb, "sql-schema-grounding")
     assert [f.value for f in scores] == [0.5, 0.0]   # 0.6 snapped onto the 0/0.5/1 scale
-    passes = _by(fb, "pass:sql-schema-grounding")
+    passes = _by(fb, "pass.sql-schema-grounding")
     assert [f.value for f in passes] == [0.0, 0.0]
     p = fake_judge[0]["prompt"]
     assert "{{" not in p and '"result"' in p and '"score"' not in p and "<!--" not in p

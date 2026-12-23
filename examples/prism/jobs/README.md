@@ -25,6 +25,11 @@ are skipped, so a retry or a second run the same day costs nothing extra. `revie
 **`max_traces`** (default 500): how many of the newest traces `score` looks at. Keep it above
 Prism's requests per day, or the oldest requests of a busy day are never judged.
 
+**`all_judges`** (default `false`): `true` runs every judge on the selected traces instead of their
+`sample_rate` share, for a demo or a one-off check. Use it with a small `max_traces` (Run now with
+different parameters: `all_judges` = `true`, `max_traces` = `1` judges just the newest question), or it
+judges every unscored trace among the newest `max_traces`. Nothing to recompile.
+
 If `score` fails, `review_queue` still runs (`run_if: ALL_DONE`), so earlier low scores still go
 to review; the run is marked failed and the failure e-mail is sent.
 
@@ -59,6 +64,8 @@ to review; the run is marked failed and the failure e-mail is sent.
    ```
 
 5. Test it once: Jobs & Pipelines -> `ailens-prism-daily` -> **Run now**.
+6. The job is created with its schedule **paused**, so nothing runs (or costs) until you choose.
+   To run it every day: the job -> Schedule -> **Resume**.
 
 ## Day to day
 
@@ -66,4 +73,6 @@ to review; the run is marked failed and the failure e-mail is sent.
 * After changing `human_review_job.json`: `databricks jobs reset --job-id <id> --json @...`
   (the file holds the job settings only; `reset` needs them under `new_settings`). This also
   turns the old `ailens-prism-human-review` job into `ailens-prism-daily`, keeping its history.
+  The file says `"pause_status": "PAUSED"`, so `reset` pauses the schedule: resume it again
+  afterwards if the job should keep running daily.
 * Failures e-mail the address in `email_notifications`.

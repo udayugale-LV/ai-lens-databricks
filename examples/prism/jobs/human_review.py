@@ -15,11 +15,15 @@
 # MAGIC
 # MAGIC **Run by hand:** set the boxes at the top, then **Run all**. The job passes the same values as
 # MAGIC task parameters (see `human_review_job.json`).
+# MAGIC
+# MAGIC **Demo:** Jobs & Pipelines > the job > Run now with different parameters: `all_judges` = `true`,
+# MAGIC `max_traces` = `1`. Every judge scores the newest question, then low scores go to review.
 
 # COMMAND ----------
 
 dbutils.widgets.dropdown("step", "queue", ["score", "queue", "harvest"], "Step")
 dbutils.widgets.text("max_traces", "500", "Newest traces to look at (score step)")
+dbutils.widgets.dropdown("all_judges", "false", ["false", "true"], "Run every judge (score step; demos)")
 dbutils.widgets.text("sql_warehouse_id", "", "SQL warehouse ID")
 dbutils.widgets.text("review_table", "", "Review table (catalog.schema.table)")
 dbutils.widgets.text("uc_catalog", "", "UC trace catalog (empty = experiment storage)")
@@ -82,8 +86,14 @@ if STEP == "score":
     # --sample: judges run on their sample_rate share of the traces (set in ailens.yaml; do not set
     # AILENS_JUDGE_SAMPLE_RATE here, generated_scorers.py is compiled with the yaml's value).
     # Traces already scored are skipped, so a rerun or retry makes no second model call.
+    # all_judges=true (a demo, a one-off check): every judge runs on the selected traces, not only
+    # their sample_rate share. Use it with a small max_traces (e.g. 1 = the newest question), or it
+    # judges every unscored trace among the newest max_traces. The compiled file is unchanged.
     max_traces = dbutils.widgets.get("max_traces").strip() or "500"
-    args = ["backfill", CONFIG, "--sample", "--yes", "--max", max_traces]
+    all_judges = dbutils.widgets.get("all_judges").strip().lower() == "true"
+    args = ["backfill", CONFIG, "--yes", "--max", max_traces] + ([] if all_judges else ["--sample"])
+    if all_judges:
+        print(f"all_judges=true: every judge runs on the newest {max_traces} unscored trace(s)")
 elif STEP == "queue":
     args = ["review-queue", CONFIG, "--apply"]
 elif STEP == "harvest":

@@ -168,10 +168,11 @@ def test_checks_come_from_the_yaml_when_the_generated_file_is_old(cfg, env):
     from ailens_databricks.compiler import GENERATED_FILE, compile_config
     compile_config(cfg, str(env / "ailens.yaml"))
     fresh = autostart.checks_module(cfg, str(env / "ailens.yaml"))
-    assert Path(fresh.__file__) == env / GENERATED_FILE
+    # resolve(): on Windows the temp folder may come back as a short 8.3 name (UDAYBH~1.LV)
+    assert Path(fresh.__file__).resolve() == (env / GENERATED_FILE).resolve()
     (env / GENERATED_FILE).write_text("SCORERS = []\nMETRICS = {}\n")          # forgot `ailens compile`
     built = autostart.checks_module(cfg, str(env / "ailens.yaml"))
-    assert Path(built.__file__).parent == Path(tempfile.gettempdir())
+    assert Path(built.__file__).parent.resolve() == Path(tempfile.gettempdir()).resolve()
     assert {s.name for s in built.SCORERS} == {m.name for m in cfg.enabled_metrics}
 
 
